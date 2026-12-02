@@ -1,0 +1,129 @@
+{
+  "model": "MEDIKIT IA híbrida",
+  "arcs_ecuador_rows": 15145,
+  "fda_rows": 138261,
+  "medicine_details_rows": 11825,
+  "expdate_annotation_rows": 368201,
+  "text_train": 65000,
+  "text_val": 7000,
+  "text_test_synthetic": 7000,
+  "ner_exact_record_synthetic": 0.9848571428571429,
+  "ner_fields_synthetic": [
+    {
+      "campo": "DRUG_NAME",
+      "precision": 0.9761,
+      "recall": 0.9919,
+      "F1": 0.9839,
+      "TP": 6336,
+      "pred": 6491,
+      "real": 6388
+    },
+    {
+      "campo": "STRENGTH",
+      "precision": 0.9772,
+      "recall": 0.9924,
+      "F1": 0.9847,
+      "TP": 6004,
+      "pred": 6144,
+      "real": 6050
+    },
+    {
+      "campo": "DOSAGE_FORM",
+      "precision": 0.9972,
+      "recall": 0.9985,
+      "F1": 0.9978,
+      "TP": 6021,
+      "pred": 6038,
+      "real": 6030
+    },
+    {
+      "campo": "QUANTITY",
+      "precision": 0.9998,
+      "recall": 1.0,
+      "F1": 0.9999,
+      "TP": 6013,
+      "pred": 6014,
+      "real": 6013
+    },
+    {
+      "campo": "BATCH",
+      "precision": 1.0,
+      "recall": 1.0,
+      "F1": 1.0,
+      "TP": 6036,
+      "pred": 6036,
+      "real": 6036
+    },
+    {
+      "campo": "EXPIRY",
+      "precision": 1.0,
+      "recall": 1.0,
+      "F1": 1.0,
+      "TP": 5328,
+      "pred": 5328,
+      "real": 5328
+    }
+  ],
+  "ner_tflite_agreement": 1.0,
+  "visual": {
+    "val_pixel_f1": [
+      {
+        "clase": "DATE_REGION",
+        "precision_pixel": 0.6471404428568686,
+        "recall_pixel": 0.8448390412676127,
+        "F1_pixel": 0.732891460138978,
+        "GT_pixels": 159544
+      },
+      {
+        "clase": "EXP_MARK",
+        "precision_pixel": 0.0,
+        "recall_pixel": 0.0,
+        "F1_pixel": 0.0,
+        "GT_pixels": 0
+      },
+      {
+        "clase": "MFG_MARK",
+        "precision_pixel": 0.0,
+        "recall_pixel": 0.0,
+        "F1_pixel": 0.0,
+        "GT_pixels": 0
+      }
+    ],
+    "test_real_pixel_f1": [
+      {
+        "clase": "DATE_REGION",
+        "precision_pixel": 0.4410969196093163,
+        "recall_pixel": 0.6755523166615526,
+        "F1_pixel": 0.5337110996636465,
+        "GT_pixels": 26072
+      },
+      {
+        "clase": "EXP_MARK",
+        "precision_pixel": 0.0,
+        "recall_pixel": 0.0,
+        "F1_pixel": 0.0,
+        "GT_pixels": 0
+      },
+      {
+        "clase": "MFG_MARK",
+        "precision_pixel": 0.0,
+        "recall_pixel": 0.0,
+        "F1_pixel": 0.0,
+        "GT_pixels": 0
+      }
+    ],
+    "pretrained_encoder": true,
+    "n_train": 9710,
+    "n_val": 892,
+    "n_test_real": 665
+  },
+  "real_ocr_evaluation": null,
+  "warning": "Las métricas NER son de etiquetas sintéticas; no aseguran precisión sobre fotos reales. Test visual es F1 de máscaras, no mAP ni lectura exacta de fechas.",
+  "sources": {
+    "Registros_Ecuador": "archivo suministrado por usuario, fecha de corte 2026-11-25",
+    "FDA_NDC": "openFDA NDC",
+    "Medicine_Details": "/kaggle/input/datasets/singhnavjot2062001/11000-medicine-details/Medicine_Details.csv",
+    "ExpDate": "ExpDate Products Real/Synth + anotaciones, test real excluido de train"
+  },
+  "test_disjoint": "Familias de nombres train/val/test separadas. Real ExpDate test no usado en train."
+}

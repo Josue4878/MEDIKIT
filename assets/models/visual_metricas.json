@@ -1,0 +1,52 @@
+{
+  "val_pixel_f1": [
+    {
+      "clase": "DATE_REGION",
+      "precision_pixel": 0.6471404428568686,
+      "recall_pixel": 0.8448390412676127,
+      "F1_pixel": 0.732891460138978,
+      "GT_pixels": 159544
+    },
+    {
+      "clase": "EXP_MARK",
+      "precision_pixel": 0.0,
+      "recall_pixel": 0.0,
+      "F1_pixel": 0.0,
+      "GT_pixels": 0
+    },
+    {
+      "clase": "MFG_MARK",
+      "precision_pixel": 0.0,
+      "recall_pixel": 0.0,
+      "F1_pixel": 0.0,
+      "GT_pixels": 0
+    }
+  ],
+  "test_real_pixel_f1": [
+    {
+      "clase": "DATE_REGION",
+      "precision_pixel": 0.4410969196093163,
+      "recall_pixel": 0.6755523166615526,
+      "F1_pixel": 0.5337110996636465,
+      "GT_pixels": 26072
+    },
+    {
+      "clase": "EXP_MARK",
+      "precision_pixel": 0.0,
+      "recall_pixel": 0.0,
+      "F1_pixel": 0.0,
+      "GT_pixels": 0
+    },
+    {
+      "clase": "MFG_MARK",
+      "precision_pixel": 0.0,
+      "recall_pixel": 0.0,
+      "F1_pixel": 0.0,
+      "GT_pixels": 0
+    }
+  ],
+  "pretrained_encoder": true,
+  "n_train": 9710,
+  "n_val": 892,
+  "n_test_real": 665
+}

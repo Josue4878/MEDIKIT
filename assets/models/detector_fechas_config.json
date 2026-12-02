@@ -1,0 +1,14 @@
+{
+  "size": 320,
+  "mask_size": 80,
+  "input": "RGB float32 0..255 + letterbox color 114",
+  "output": "[1,80,80,3] probabilidades",
+  "classes": [
+    "DATE_REGION",
+    "EXP_MARK",
+    "MFG_MARK"
+  ],
+  "threshold_initial": 0.35,
+  "postprocessing": "connected_components + reverse_letterbox",
+  "note": "DATE_REGION detecta cualquier fecha; NO confirma caducidad. Recortar y ejecutar ML Kit OCR."
+}

@@ -1,0 +1,26 @@
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+android/.gradle/
+.idea/
+*.iml
+*.log
+.android/
+# Documentacion
+*.md
+
+# Flutter y Android
+.dart_tool/
+build/
+**/build/
+**/.gradle/
+.idea/
+.vscode/
+android/local.properties
+android/key.properties
+*.jks
+*.keystore
+.env
+.env.*
+*.log

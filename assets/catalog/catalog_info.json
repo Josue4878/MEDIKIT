@@ -1,0 +1,11 @@
+{
+  "sources": {
+    "FDA_NDC": 69936,
+    "Medicine_Details": 11230,
+    "ARCSA_Ecuador": 24033
+  },
+  "records": 105199,
+  "arcs_original_records": 15145,
+  "arcs_report_date": "2026-11-25",
+  "warning": "ARCSA: la fecha de vigencia de registro NO es caducidad de caja. Datos de referencia textual; verificar el estado vigente con la fuente oficial para decisiones actuales."
+}

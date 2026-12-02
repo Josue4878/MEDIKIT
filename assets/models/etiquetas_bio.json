@@ -1,0 +1,15 @@
+[
+  "O",
+  "B-DRUG_NAME",
+  "I-DRUG_NAME",
+  "B-STRENGTH",
+  "I-STRENGTH",
+  "B-DOSAGE_FORM",
+  "I-DOSAGE_FORM",
+  "B-QUANTITY",
+  "I-QUANTITY",
+  "B-BATCH",
+  "I-BATCH",
+  "B-EXPIRY",
+  "I-EXPIRY"
+]

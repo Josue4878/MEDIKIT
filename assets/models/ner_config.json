@@ -1,0 +1,19 @@
+{
+  "max_chars": 320,
+  "vocabulary": "vocab_chars.json",
+  "labels": "etiquetas_bio.json",
+  "preprocessing": "Aplicar Unicode NFKC al texto OCR de entrada, mantener saltos de línea; caracteres desconocidos = 1, padding = 0, máximo 320 con ventanas solapadas 160",
+  "input": "int32[1,320]",
+  "output": "float32[1,320,13]",
+  "fields": [
+    "DRUG_NAME",
+    "STRENGTH",
+    "DOSAGE_FORM",
+    "QUANTITY",
+    "BATCH",
+    "EXPIRY"
+  ],
+  "tag_scheme": "BIO por caracteres",
+  "model": "medikit_ner.tflite",
+  "no_auto_save": "Confirmación humana obligatoria antes de guardar medicamentos"
+}
