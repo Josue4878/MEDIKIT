@@ -1,6 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 
 /// Reconocimiento OCR de etiquetas, etiquetas en espanol incluidas.
@@ -8,36 +9,65 @@ import 'package:image/image.dart' as img;
 /// cuando la lectura inicial no aporta informacion suficiente.
 class MedicineOcrService {
   const MedicineOcrService();
+  static const _channel = MethodChannel('medikit/mlkit_ocr');
 
-  Future<String> recognizePhoto(TextRecognizer recognizer, String path) async {
-    final first = await recognizer.processImage(InputImage.fromFilePath(path));
-    final original = _normalizeCommonLabelErrors(first.text.trim());
-    final all = <String>[original];
+  Future<String> recognizePhoto(String path) async {
+    final all = <String>[];
+    Object? failure;
+    StackTrace? failureStack;
+    var responded = false;
+    var timedOut = false;
+    var consecutiveFailures = 0;
+
+    Future<void> read(String filePath) async {
+      try {
+        final text = await _read(filePath);
+        responded = true;
+        consecutiveFailures = 0;
+        if (text.isNotEmpty) all.add(text);
+      } catch (error, stack) {
+        consecutiveFailures++;
+        timedOut = error is TimeoutException;
+        failure ??= error;
+        failureStack ??= stack;
+      }
+    }
+
+    await read(path);
     // No interrumpir el reconocimiento solo porque aparezcan lote y fecha:
     // la marca de la cara frontal podria seguir sin leerse correctamente.
 
-    final tempFiles = <String>[];
+    Directory? temporary;
     try {
-      tempFiles.addAll(await compute(_enhanceForOcr, path));
-      for (final file in tempFiles) {
-        try {
-          final next = await recognizer.processImage(
-            InputImage.fromFilePath(file),
-          );
-          final candidate = _normalizeCommonLabelErrors(next.text.trim());
-          if (candidate.isNotEmpty) all.add(candidate);
-        } catch (error) {
-          debugPrint('MEDIKIT OCR: variante omitida: $error');
-        }
+      temporary = await Directory.systemTemp.createTemp('medikit_ocr_');
+      final variants = await compute(_enhanceForOcr, (
+        input: path, output: temporary.path, retry: all.isEmpty,
+      ));
+      for (final variant in variants) {
+        if (timedOut || consecutiveFailures >= 2 || (variant.rotated && all.isNotEmpty)) break;
+        await read(variant.path);
       }
     } catch (error) {
       debugPrint('MEDIKIT OCR: mejoras de imagen no disponibles: $error');
     } finally {
-      for (final file in tempFiles) {
-        try { await File(file).delete(); } catch (_) {}
-      }
+      try { await temporary?.delete(recursive: true); } catch (_) {}
     }
+
+    if (!responded) Error.throwWithStackTrace(failure!, failureStack!);
     return _combineReadings(all);
+  }
+
+  // Los recortes del detector visual ya están preparados.
+  Future<String> recognizeCrop(String path) => _read(path);
+
+  Future<void> close() async {
+    await _channel.invokeMethod<void>('close').timeout(const Duration(seconds: 3));
+  }
+
+  static Future<String> _read(String path) async {
+    final text = await _channel.invokeMethod<String>('read', {'path': path})
+        .timeout(const Duration(seconds: 12));
+    return _normalizeCommonLabelErrors(text?.trim() ?? '');
   }
 
   /// Corrige solo errores comunes en marcadores, nunca numeros ni nombres.
@@ -67,10 +97,12 @@ class MedicineOcrService {
 
 /// Se ejecuta en otro isolate. Limitamos la cantidad de imagenes auxiliares
 /// para reducir latencia, memoria y calentamiento del telefono.
-List<String> _enhanceForOcr(String path) {
-  final bytes = File(path).readAsBytesSync();
+List<({String path, bool rotated})> _enhanceForOcr(
+  ({String input, String output, bool retry}) request,
+) {
+  final bytes = File(request.input).readAsBytesSync();
   var source = img.decodeImage(bytes);
-  if (source == null) return <String>[];
+  if (source == null) return [];
   source = img.bakeOrientation(source);
   if (source.width > 2600) {
     source = img.copyResize(source, width: 2600);
@@ -80,15 +112,15 @@ List<String> _enhanceForOcr(String path) {
   }
   final grayscale = img.grayscale(source);
   final enhanced = img.adjustColor(grayscale, contrast: 1.25, brightness: 1.03);
-  final files = <String>[];
-  final stamp = DateTime.now().microsecondsSinceEpoch;
+  final files = <({String path, bool rotated})>[];
 
-  void save(img.Image image, String label) {
-    final name = '${Directory.systemTemp.path}/medikit_${stamp}_$label.jpg';
+  void save(img.Image image, String label, {bool rotated = false}) {
+    final name = '${request.output}/$label.jpg';
     File(name).writeAsBytesSync(img.encodeJpg(image, quality: 94));
-    files.add(name);
+    files.add((path: name, rotated: rotated));
   }
 
+  if (request.retry) save(source, 'upright');
   // 1. Contraste para las letras de bajo contraste.
   save(enhanced, 'contrast');
   final width = source.width;
@@ -108,6 +140,11 @@ List<String> _enhanceForOcr(String path) {
     final w = (width * .64).round();
     save(img.copyCrop(source, x: 0, y: 0, width: w, height: height), 'left');
     save(img.copyCrop(source, x: width-w, y: 0, width: w, height: height), 'right');
+  }
+  if (request.retry) {
+    for (final angle in [90, 270, 180]) {
+      save(img.copyRotate(source, angle: angle), 'rotation_$angle', rotated: true);
+    }
   }
   return files;
 }

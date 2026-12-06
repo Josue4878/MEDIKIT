@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
-import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
 import 'catalog_service.dart';
 import '../l10n.dart';
 import 'medicine_parser.dart';
+import 'ocr_service.dart';
 import 'spanish_validation.dart';
 
 class AIResult {
@@ -152,15 +152,14 @@ class MediKitAI {
         : (imagePath == null ? const <String>[] : <String>[imagePath]);
     if (sources.isNotEmpty && _visual != null && SpanishExpiry.fromOcr(ocr).isEmpty) {
       visualTried = true;
-      final rec = TextRecognizer(script: TextRecognitionScript.latin);
+      const reader = MedicineOcrService();
       try {
         // Cada fotografía mantiene su propio contexto para las etiquetas EXP/FAB.
         for (final source in sources) {
           final crops = await _dateCrops(source);
           for (final crop in crops.take(3)) {
             try {
-              final more = (await rec.processImage(
-                InputImage.fromFilePath(crop.path))).text.trim();
+              final more = await reader.recognizeCrop(crop.path);
               if (more.isNotEmpty) combined += '\n\n-----\n\n$more';
             } finally {
               try { await crop.delete(); } catch (_) {}
@@ -169,7 +168,9 @@ class MediKitAI {
         }
       } catch (e) {
         visualNote = '${t('visual_error')} $e';
-      } finally { await rec.close(); }
+      } finally {
+        try { await reader.close(); } catch (_) {}
+      }
     }
     final rules = const RuleBasedMedicineExtractor().extract(combined);
     var map = <String,String>{};

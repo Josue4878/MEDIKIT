@@ -7,9 +7,6 @@ android/.gradle/
 *.iml
 *.log
 .android/
-# Documentacion
-*.md
-
 # Flutter y Android
 .dart_tool/
 build/
@@ -24,3 +21,6 @@ android/key.properties
 .env
 .env.*
 *.log
+*.apk
+*.aab
+.flutter-plugins-dependencies

@@ -54,7 +54,6 @@ foreach ($permission in $permissions) {
 if (-not $manifest.Contains('android:allowBackup=')) {
     $manifest = $manifest.Replace('<application', '<application android:allowBackup="false"')
 }
-$manifest = [regex]::Replace($manifest, 'android:label="[^"]*"', 'android:label="MEDIKIT"')
 if (-not $manifest.Contains('com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver')) {
     $receivers = @'
         <!-- flutter_local_notifications; restore scheduled alerts after reboot/update. -->
@@ -71,6 +70,10 @@ if (-not $manifest.Contains('com.dexterous.flutterlocalnotifications.ScheduledNo
         </receiver>
 '@
     $manifest = $manifest.Replace('</application>', $receivers + "`n    </application>")
+}
+if (-not $manifest.Contains('com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver')) {
+    $actionReceiver = '        <receiver android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver" android:exported="false" />'
+    $manifest = $manifest.Replace('</application>', $actionReceiver + "`n    </application>")
 }
 [System.IO.File]::WriteAllText($manifestPath, $manifest, (New-Object System.Text.UTF8Encoding($false)))
 

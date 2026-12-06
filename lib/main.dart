@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
 import 'l10n.dart';
 import 'theme.dart';
@@ -17,10 +16,16 @@ import 'services/ocr_service.dart';
 import 'services/medikit_notifications.dart';
 import 'notification_center.dart';
 import 'privacy_screen.dart';
+import 'features/access_screen.dart';
+import 'features/family_profiles.dart';
+import 'features/today_panel.dart';
+import 'services/local_access.dart';
+import 'services/dose_history.dart';
+import 'services/manual_catalog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await loadLanguage();
+  await Future.wait([loadLanguage(), loadPalette()]);
   runApp(const MediKitApp());
 }
 
@@ -31,59 +36,80 @@ class MediKitApp extends StatefulWidget {
 class _MediKitAppState extends State<MediKitApp> with WidgetsBindingObserver {
   final store = MedicineStore();
   final catalog = CatalogService();
+  final manualCatalog = ManualCatalog();
   final notifications = MediKitNotifications();
-  bool _modelsLoaded = false;
+  final access = LocalAccess();
+  final history = DoseHistory();
   late final ai = MediKitAI(catalog);
+  Future<void>? _modelLoad;
+  Future<void> _analysisQueue = Future<void>.value();
+  int _notificationRevision = -1;
   @override void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    store.addListener(_onStoreChanged);
     _initializeData();
-    _initializeModels();
   }
   Future<void> _initializeData() async {
-    await Future.wait([store.load(), notifications.initialize()]);
-    store.addListener(_onStoreChanged);
-    await notifications.sync(store);
-    if (mounted) setState(() {});
+    await Future.wait([store.load(), access.load(), history.load(),
+      notifications.initialize(onDoseRecorded: history.load)]);
+    if (!mounted) return;
+    _notificationRevision = store.notificationRevision;
+    if (store.loadWarning == null) unawaited(notifications.sync(store));
   }
-  void _onStoreChanged() { unawaited(notifications.sync(store)); }
+  void _onStoreChanged() {
+    if (store.notificationRevision == _notificationRevision ||
+        !store.isReady || !notifications.ready || store.loadWarning != null) return;
+    _notificationRevision = store.notificationRevision;
+    unawaited(notifications.sync(store));
+  }
+  // Preserve the original recognition pipeline, but load it only when needed.
+  Future<void> _prepareScan() => _modelLoad ??= () async {
+    await catalog.load();
+    await ai.load();
+  }();
+  Future<AIResult> _analyze(String text, List<String> paths) {
+    final work = _analysisQueue.then((_) async {
+      await _prepareScan();
+      return ai.analyze(text, imagePaths: paths);
+    });
+    _analysisQueue = work.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return work;
+  }
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && store.isReady && notifications.ready) {
-      unawaited(notifications.refreshTimezoneAndSync(store));
-    }
-  }
-  Future<void> _initializeModels() async {
-    try {
-      await catalog.load();
-      await ai.load();
-    } finally {
-      if (mounted) setState(() { _modelsLoaded = true; });
+    if (state == AppLifecycleState.resumed) {
+      unawaited(history.load());
+      if (store.isReady && notifications.ready && store.loadWarning == null) {
+        unawaited(notifications.refreshTimezoneAndSync(store));
+      }
     }
   }
   @override void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     store.removeListener(_onStoreChanged);
-    ai.dispose(); notifications.dispose(); store.dispose(); super.dispose();
+    ai.dispose(); notifications.dispose(); store.dispose();
+    history.dispose(); access.dispose(); super.dispose();
   }
-  @override Widget build(BuildContext context) => ValueListenableBuilder<String>(
-    valueListenable: appLanguage,
-    builder: (context, lang, _) => AnimatedBuilder(
-      animation: Listenable.merge([store, notifications]),
-      builder: (context, _) => MaterialApp(
-        title: 'MEDIKIT', debugShowCheckedModeBanner: false,
-        locale: Locale(lang),
-        supportedLocales: const [Locale('es'), Locale('en')],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        theme: medikitTheme(),
-        home: store.isReady && _modelsLoaded ? MediKitShell(store: store, catalog: catalog, ai: ai, notifications: notifications)
-            : Scaffold(body: Center(child: Column(mainAxisAlignment: MainAxisAlignment.center,
-              children: [const CircularProgressIndicator(), const SizedBox(height: 18), Text(t('loading'))]))),
-      ),
+  @override Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([appLanguage, appPalette]),
+    builder: (context, _) => MaterialApp(
+      title: 'MEDIKIT', debugShowCheckedModeBanner: false,
+      locale: Locale(appLanguage.value),
+      supportedLocales: const [Locale('es'), Locale('en')],
+      localizationsDelegates: const [GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate, GlobalCupertinoLocalizations.delegate],
+      theme: medikitTheme(),
+      home: ListenableBuilder(listenable: Listenable.merge([store, access]),
+        builder: (context, _) {
+          if (!store.isReady || !access.isReady) return Scaffold(body: Center(child: Column(
+            mainAxisSize: MainAxisSize.min, children: [Icon(Icons.medical_services_outlined,color:pine,size:48),
+            const SizedBox(height:18), const CircularProgressIndicator(), const SizedBox(height:14),Text(t('loading'))])));
+          if (!access.open) return AccessScreen(access: access);
+          return MediKitShell(store: store, manualCatalog: manualCatalog,
+            access: access, history: history, analyze: _analyze,
+            notifications: notifications);
+        }),
     ),
   );
 }
@@ -95,58 +121,66 @@ void notice(BuildContext context, String message) {
 
 class MediKitShell extends StatefulWidget {
   final MedicineStore store;
-  final CatalogService catalog;
-  final MediKitAI ai;
+  final ManualCatalog manualCatalog;
+  final LocalAccess access;
+  final DoseHistory history;
+  final Future<AIResult> Function(String,List<String>) analyze;
   final MediKitNotifications notifications;
-  const MediKitShell({super.key, required this.store, required this.catalog,
-    required this.ai, required this.notifications});
+  const MediKitShell({super.key, required this.store, required this.manualCatalog,
+    required this.access, required this.history, required this.analyze, required this.notifications});
   @override State<MediKitShell> createState() => _MediKitShellState();
 }
 class _MediKitShellState extends State<MediKitShell> {
   int tab = 0;
   Future<bool> add([Medicine? medicine, ExtractedMedicine? extracted,
       List<CatalogMatch> matches = const []]) async {
+    final ownerId = medicine?.profileId ?? widget.store.activeProfileId;
     final result = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
       builder: (_) => MedicineEditor(store: widget.store, original: medicine,
-        extracted: extracted, catalogMatches: matches)));
+        extracted: extracted, catalogMatches: matches, manualCatalog: widget.manualCatalog,
+        ownerId: ownerId)));
     return result == true;
   }
-  void openNotificationCenter() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => NotificationCenterScreen(
-        store: widget.store, notifications: widget.notifications)));
-  }
+  void openNotificationCenter() => Navigator.of(context).push(MaterialPageRoute<void>(
+    builder: (_) => NotificationCenterScreen(store: widget.store, notifications: widget.notifications)));
   @override Widget build(BuildContext context) {
+    final store = widget.store;
     final tabs = <Widget>[
-      HomeTab(store: widget.store, onScan: () => setState(() => tab = 2),
-        onAdd: () { add(); }, onAlerts: openNotificationCenter),
-      CabinetTab(store: widget.store, onAdd: () { add(); }, onOpen: (m) { add(m); }),
-      ScanTab(store: widget.store, ai: widget.ai, onReview: (e,m) => add(null,e,m)),
-      ScheduleTab(store: widget.store, notifications: widget.notifications,
+      HomeTab(store: store, accountName: widget.access.name, history: widget.history,
+        onScan: () => setState(() => tab = 2), onAdd: () { add(); },
+        onSchedules: () => setState(() => tab = 3), onAlerts: openNotificationCenter),
+      CabinetTab(key: ValueKey('cabinet-${store.activeProfileId}'), store: store,
+        onAdd: () { add(); }, onOpen: (m) { add(m); }),
+      ScanTab(key: ValueKey('scan-${store.activeProfileId}'), store: store,
+        analyze: widget.analyze, onReview: (e,m) => add(null,e,m)),
+      ScheduleTab(store: store, history: widget.history, notifications: widget.notifications,
         onAlerts: openNotificationCenter),
-      SettingsTab(store: widget.store, catalog: widget.catalog, ai: widget.ai,
+      SettingsTab(store: store, access: widget.access, history: widget.history,
         notifications: widget.notifications, onAlerts: openNotificationCenter),
     ];
-    return Scaffold(
-      body: SafeArea(child: IndexedStack(index: tab, children: tabs)),
-      bottomNavigationBar: NavigationBar(
-        height: 74, selectedIndex: tab, indicatorColor: pale,
-        backgroundColor: Colors.white,
-        onDestinationSelected: (i) => setState(() => tab = i),
+    return ListenableBuilder(listenable: widget.notifications, builder: (context, _) => Scaffold(
+      body: SafeArea(child: Column(children: [
+        if(tab != 4) Padding(padding: const EdgeInsets.only(top: 4), child: ProfileSelector(store:store)),
+        if(store.loadWarning != null) Padding(padding: const EdgeInsets.fromLTRB(18,0,18,8),
+          child: Text(tr('No se pudieron leer los datos. Restaura una copia desde Perfil.',
+            'Saved data could not be read. Restore a backup from Profile.'),style: const TextStyle(color:danger))),
+        Expanded(child: IndexedStack(index: tab, children: tabs)),
+      ])),
+      bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) => setState(() => tab = i),
         destinations: [
           NavigationDestination(icon: const Icon(Icons.home_outlined),
-            selectedIcon: const Icon(Icons.home_rounded,color:pine),label:t('home')),
+            selectedIcon: Icon(Icons.home_rounded,color:pine),label:t('home')),
           NavigationDestination(icon: const Icon(Icons.medication_outlined),
-            selectedIcon: const Icon(Icons.medication,color:pine),label:t('cabinet')),
+            selectedIcon: Icon(Icons.medication,color:pine),label:t('cabinet')),
           NavigationDestination(icon: const Icon(Icons.document_scanner_outlined),
-            selectedIcon: const Icon(Icons.document_scanner,color:pine),label:t('scan')),
+            selectedIcon: Icon(Icons.document_scanner,color:pine),label:t('scan')),
           NavigationDestination(icon: const Icon(Icons.event_note_outlined),
-            selectedIcon: const Icon(Icons.event_note,color:pine),label:t('schedule')),
-          NavigationDestination(icon: const Icon(Icons.settings_outlined),
-            selectedIcon: const Icon(Icons.settings,color:pine),label:t('settings')),
+            selectedIcon: Icon(Icons.event_note,color:pine),label:t('schedule')),
+          NavigationDestination(icon: const Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person_rounded,color:pine),label:tr('Perfil','Profile')),
         ],
       ),
-    );
+    ));
   }
 }
 
@@ -169,86 +203,49 @@ class PageTitle extends StatelessWidget {
     ]),
   );
 }
-class InfoTile extends StatelessWidget {
-  final String title, value;
-  final IconData icon;
-  final Color color;
-  const InfoTile({super.key, required this.title, required this.value,
-    required this.icon, this.color = pine});
-  @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Icon(icon, color: color, size: 23),
-        const SizedBox(height: 11),
-        Text(value, maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 26, height: 1, fontWeight: FontWeight.w900,
-            color: navy)),
-        const SizedBox(height: 7),
-        Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
-          style: const TextStyle(color: muted, fontSize: 12, height: 1.15)),
-      ]),
-    ),
-  );
-}
-
 class HomeTab extends StatelessWidget {
   final MedicineStore store;
-  final VoidCallback onScan,onAdd,onAlerts;
-  const HomeTab({super.key,required this.store,required this.onScan,
-    required this.onAdd, required this.onAlerts});
+  final String accountName;
+  final DoseHistory history;
+  final VoidCallback onScan,onAdd,onAlerts,onSchedules;
+  const HomeTab({super.key,required this.store,required this.accountName,required this.history,
+    required this.onScan,required this.onAdd,required this.onAlerts,required this.onSchedules});
   @override Widget build(BuildContext context) {
-    final near=store.medicines.where((m)=>m.nearExpiry||m.expired).toList();
-    final low=store.medicines.where((m)=>m.lowStock).toList();
-    final today=store.schedules.where((s)=>s.activeOn(DateTime.now())).length;
-    return ListView(padding:const EdgeInsets.fromLTRB(20,20,20,32),children:[
-      Container(padding:const EdgeInsets.all(23),
-        decoration:BoxDecoration(borderRadius:BorderRadius.circular(28),
-          gradient:const LinearGradient(colors:[Color(0xFF08796D),Color(0xFF38B69F)],begin:Alignment.topLeft,end:Alignment.bottomRight)),
+    final meds=store.currentMedicines;
+    final near=meds.where((m)=>m.nearExpiry||m.expired).toList();
+    final low=meds.where((m)=>m.lowStock).toList();
+    final person = store.activeProfile.name;
+    final greeting = person.isNotEmpty ? person : accountName;
+    return ListView(padding:const EdgeInsets.fromLTRB(20,12,20,30),children:[
+      Row(children:[Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(greeting.isEmpty?tr('¡Hola!','Hello!'):tr('Hola, $greeting','Hello, $greeting'),
+          maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:28,fontWeight:FontWeight.w800,color:navy)),
+        const SizedBox(height:4),Text(tr('Tu salud, un día a la vez.','Your health, one day at a time.'),style:const TextStyle(color:muted,fontSize:14)),
+      ])),IconButton.filledTonal(tooltip:t('notification_center'),onPressed:onAlerts,icon:Icon(Icons.notifications_none_rounded,color:pine))]),
+      const SizedBox(height:20),
+      Container(padding:const EdgeInsets.all(19),decoration:BoxDecoration(color:pale,borderRadius:BorderRadius.circular(23)),
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Row(children:[const Icon(Icons.local_hospital_rounded,color:Colors.white,size:25),
-            const SizedBox(width:8),Text('MEDIKIT',style:TextStyle(color:Colors.white.withValues(alpha:.94),fontSize:17,fontWeight:FontWeight.w900,letterSpacing:2))]),
-          const SizedBox(height:25),Text(t('welcome'),style:const TextStyle(color:Colors.white,fontSize:27,fontWeight:FontWeight.w900)),
-          const SizedBox(height:6),Text(t('home_sub'),style:const TextStyle(color:Colors.white,height:1.4)),
-          const SizedBox(height:21),Row(children:[
-            Expanded(child:FilledButton.icon(onPressed:onScan,
-              style:FilledButton.styleFrom(backgroundColor:Colors.white,foregroundColor:pine),
-              icon:const Icon(Icons.camera_alt_outlined),label:Text(t('scan')))),
-            const SizedBox(width:10),IconButton.filledTonal(onPressed:onAdd,
-              style:IconButton.styleFrom(backgroundColor:Colors.white24),
-              icon:const Icon(Icons.add,color:Colors.white)),
-          ]),
+          Row(children:[Icon(Icons.document_scanner_outlined,size:30,color:pine),const SizedBox(width:11),Expanded(child:Text(tr('Agrega un medicamento','Add a medicine'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800,color:navy)))]),
+          const SizedBox(height:8),Text(tr('Fotografía el envase y revisa los datos detectados.','Photograph the package and review the detected details.'),style:const TextStyle(color:muted,height:1.4)),
+          const SizedBox(height:16),Row(children:[Expanded(child:FilledButton.icon(onPressed:onScan,icon:const Icon(Icons.camera_alt_outlined),label:Text(t('scan')))),const SizedBox(width:9),IconButton.outlined(onPressed:onAdd,tooltip:t('manual'),icon:const Icon(Icons.add_rounded))]),
         ])),
-      const SizedBox(height:22),
-      Row(children: [
-        Expanded(child:Text(t('results'),style:const TextStyle(
-          fontSize:19,fontWeight:FontWeight.w900,color:navy))),
-        IconButton(tooltip: t('notification_center'), onPressed:onAlerts,
-          icon:const Icon(Icons.notifications_none_outlined, color:pine)),
-      ]),
-      const SizedBox(height:12),GridView(
-        shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
-        gridDelegate:const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount:2,mainAxisExtent:174,crossAxisSpacing:12,mainAxisSpacing:12),
-        children:[
-          InfoTile(title:t('total'),value:'${store.medicines.length}',icon:Icons.medication_outlined),
-          InfoTile(title:t('expiring'),value:'${near.length}',icon:Icons.event_busy_outlined,color:warning),
-          InfoTile(title:t('low'),value:'${low.length}',icon:Icons.inventory_2_outlined,color:danger),
-          InfoTile(title:t('today'),value:'$today',icon:Icons.alarm_on_outlined),
-        ]),
-      const SizedBox(height:19),
-      if(near.isNotEmpty) ...[
-        Text(t('expiring'),style:const TextStyle(fontSize:18,fontWeight:FontWeight.w800,color:navy)),
-        const SizedBox(height:9),
-        ...near.take(4).map((m)=>Card(child:ListTile(
-          leading:const Icon(Icons.warning_amber_rounded,color:danger),
-          title:Text(m.name,style:const TextStyle(fontWeight:FontWeight.w800)),
-          subtitle:Text('${t('expiry')}: ${m.expiry}'),
-        ))),const SizedBox(height:12),
+      const SizedBox(height:24),TodayPanel(store:store,history:history,onSchedules:onSchedules),
+      const SizedBox(height:22),Text(tr('Tu botiquín','Your medicine cabinet'),style:const TextStyle(fontSize:20,fontWeight:FontWeight.w800,color:navy)),
+      const SizedBox(height:11),Card(child:Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:17),child:Row(children:[
+        Expanded(child:_summary('${meds.length}',tr('Medicamentos','Medicines'),pine)),
+        Expanded(child:_summary('${near.length}',tr('Caducidad','Expiry'),warning)),
+        Expanded(child:_summary('${low.length}',tr('Stock bajo','Low stock'),danger)),
+      ]))),
+      if(near.isNotEmpty||low.isNotEmpty)...[
+        const SizedBox(height:16),Text(tr('Requieren atención','Needs attention'),style:const TextStyle(fontSize:17,fontWeight:FontWeight.w700)),
+        const SizedBox(height:9),...meds.where((m)=>m.expired||m.nearExpiry||m.lowStock).take(4).map((m)=>Padding(padding:const EdgeInsets.only(bottom:8),child:Card(child:ListTile(
+          leading:Icon(m.expired||m.nearExpiry?Icons.event_busy_outlined:Icons.inventory_2_outlined,color:m.expired?danger:warning),
+          title:Text(m.name,maxLines:1,overflow:TextOverflow.ellipsis),subtitle:Text([if(m.expired||m.nearExpiry)'${t('expiry')}: ${m.expiry}',if(m.lowStock)'${t('stock')}: ${m.quantity}'].join(' · ')),
+        )))),
       ],
     ]);
   }
+  Widget _summary(String value,String label,Color color)=>Column(children:[Text(value,style:TextStyle(fontSize:25,fontWeight:FontWeight.w800,color:color)),const SizedBox(height:5),Text(label,textAlign:TextAlign.center,style:const TextStyle(fontSize:11,color:muted))]);
 }
 
 class CabinetTab extends StatefulWidget {
@@ -259,48 +256,48 @@ class CabinetTab extends StatefulWidget {
   @override State<CabinetTab> createState()=>_CabinetTabState();
 }
 class _CabinetTabState extends State<CabinetTab> {
-  String search='';
+  String search='',filter='all';
+  Timer? _debounce;
+  @override void dispose(){_debounce?.cancel();super.dispose();}
   @override Widget build(BuildContext context) {
-    final list=widget.store.medicines.where((m)=>
-      '${m.name} ${m.strength}'.toLowerCase().contains(search.toLowerCase())).toList();
+    final list=widget.store.currentMedicines.where((m)=>
+      '${m.name} ${m.strength}'.toLowerCase().contains(search.toLowerCase()) &&
+      (filter=='all'||filter=='expiry'&&(m.nearExpiry||m.expired)||filter=='low'&&m.lowStock)).toList();
+    final profileColor = profileAccent(widget.store.activeProfile);
     return Column(children:[
       PageTitle(title:t('cabinet'),subtitle:t('cabinet_sub'),icon:Icons.medication_liquid_outlined),
       Padding(padding:const EdgeInsets.symmetric(horizontal:20),child:TextField(
-        onChanged:(s)=>setState(()=>search=s),
+        onChanged:(s){_debounce?.cancel();_debounce=Timer(const Duration(milliseconds:180),(){if(mounted)setState(()=>search=s.trim());});},
         decoration:InputDecoration(hintText:t('search'),prefixIcon:const Icon(Icons.search)))),
-      const SizedBox(height:11),
-      Expanded(child:list.isEmpty?Center(child:Padding(padding:const EdgeInsets.all(30),
-        child:Column(mainAxisSize:MainAxisSize.min,children:[
-          const Icon(Icons.medical_services_outlined,color:muted,size:65),const SizedBox(height:12),
-          Text(t('empty'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w900,color:navy)),
-          const SizedBox(height:9),Text(t('empty_desc'),textAlign:TextAlign.center,style:const TextStyle(color:muted)),
-        ]))):ListView.builder(padding:const EdgeInsets.symmetric(horizontal:20),
-        itemCount:list.length,itemBuilder:(context,i) {
-          final m=list[i];
-          return Padding(padding:const EdgeInsets.only(bottom:10),child:Card(child:ListTile(
-            contentPadding:const EdgeInsets.symmetric(horizontal:17,vertical:9),
-            leading:CircleAvatar(backgroundColor:pale,child:const Icon(Icons.vaccines_outlined,color:pine)),
-            title:Text(m.name,style:const TextStyle(color:navy,fontWeight:FontWeight.w800)),
-            subtitle:Text([
-              if(m.strength.isNotEmpty)m.strength,
-              '${t('stock')}: ${m.quantity}',
-              if(m.expiry.isNotEmpty)'${t('expiry')}: ${m.expiry}',
-            ].join(' · '),maxLines:2,overflow:TextOverflow.ellipsis),
-            trailing:const Icon(Icons.chevron_right,color:pine),
-            onTap:()=>widget.onOpen(m),
-          )));
-        })),
-      Padding(padding:const EdgeInsets.fromLTRB(20,8,20,16),child:SizedBox(width:double.infinity,
-        child:FilledButton.icon(onPressed:widget.onAdd,icon:const Icon(Icons.add),label:Text(t('add'))))),
+      Padding(padding:const EdgeInsets.fromLTRB(20,10,20,4),child:Align(alignment:Alignment.centerLeft,child:Wrap(spacing:7,runSpacing:3,children:[
+        for(final entry in [('all',tr('Todos','All')),('expiry',tr('Caducidad','Expiry')),('low',tr('Stock bajo','Low stock'))])
+          ChoiceChip(label:Text(entry.$2),selected:filter==entry.$1,onSelected:(_)=>setState(()=>filter=entry.$1)),
+      ]))),
+      Expanded(child:list.isEmpty?Center(child:Padding(padding:const EdgeInsets.all(25),child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Icon(Icons.medical_services_outlined,color:pine,size:50),const SizedBox(height:12),Text(search.isEmpty&&filter=='all'?t('empty'):tr('Sin coincidencias','No matches'),style:const TextStyle(fontSize:19,fontWeight:FontWeight.w700,color:navy)),
+        const SizedBox(height:7),Text(search.isEmpty&&filter=='all'?t('empty_desc'):tr('Prueba otro filtro o búsqueda.','Try a different filter or search.'),textAlign:TextAlign.center,style:const TextStyle(color:muted)),
+      ]))):ListView.builder(padding:const EdgeInsets.fromLTRB(20,8,20,8),itemCount:list.length,itemBuilder:(context,i){
+        final m=list[i];
+        return Padding(padding:const EdgeInsets.only(bottom:10),child:Card(child:ListTile(
+          contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:7),
+          leading:CircleAvatar(backgroundColor:profileColor.withValues(alpha:.12),child:Icon(Icons.medication_outlined,color:profileColor)),
+          title:Text(m.name,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:navy,fontWeight:FontWeight.w700)),
+          subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text([if(m.strength.isNotEmpty)m.strength,'${t('stock')}: ${m.quantity}',if(m.expiry.isNotEmpty)'${t('expiry')}: ${m.expiry}'].join(' · '),maxLines:2,overflow:TextOverflow.ellipsis),
+            if(m.expired||m.nearExpiry||m.lowStock)Padding(padding:const EdgeInsets.only(top:5),child:Text([if(m.expired)tr('Caducado','Expired') else if(m.nearExpiry)tr('Por caducar','Expiring soon'),if(m.lowStock)tr('Stock bajo','Low stock')].join(' · '),style:TextStyle(color:m.expired?danger:warning,fontSize:12,fontWeight:FontWeight.w700))),
+          ]),trailing:Icon(Icons.chevron_right,color:pine),onTap:()=>widget.onOpen(m),
+        )));
+      })),
+      Padding(padding:const EdgeInsets.fromLTRB(20,8,20,14),child:SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:widget.onAdd,icon:const Icon(Icons.add),label:Text(t('add'))))),
     ]);
   }
 }
 
 class ScanTab extends StatefulWidget {
   final MedicineStore store;
-  final MediKitAI ai;
+  final Future<AIResult> Function(String,List<String>) analyze;
   final Future<bool> Function(ExtractedMedicine, List<CatalogMatch>) onReview;
-  const ScanTab({super.key, required this.store, required this.ai,
+  const ScanTab({super.key, required this.store, required this.analyze,
     required this.onReview});
   @override State<ScanTab> createState() => _ScanTabState();
 }
@@ -325,8 +322,9 @@ class _ScanTabState extends State<ScanTab> {
     }
   }
   bool busy = false;
+  bool picking = false;
+  bool reviewing = false;
   int processedPhotos = 0;
-  String ocr = '';
   AIResult? report;
 
   void _appendImages(List<XFile> selected) {
@@ -335,38 +333,38 @@ class _ScanTabState extends State<ScanTab> {
     final existing = photos.map((file) => file.path).toSet();
     setState(() {
       photos.addAll(selected.where((file) => existing.add(file.path)));
-      ocr = '';
       report = null; // Toda foto nueva exige repetir el análisis de ese lote.
     });
   }
 
   Future<void> _capture() async {
-    if (busy) return;
+    if (busy || picking || reviewing) return;
+    setState(() => picking = true);
     try {
       final file = await picker.pickImage(source: ImageSource.camera,
         imageQuality: 100, maxWidth: 3500);
       if (file != null) _appendImages([file]);
     } catch (error) {
-      if (mounted) notice(context, '${t('warning')}: $error');
-    }
+      if (mounted) notice(context, tr('No se pudo completar la acción. Intenta otra vez.', 'Could not complete this action. Please try again.'));
+    } finally { if (mounted) setState(() => picking = false); }
   }
 
   Future<void> _fromGallery() async {
-    if (busy) return;
+    if (busy || picking || reviewing) return;
+    setState(() => picking = true);
     try {
       final items = await picker.pickMultiImage(imageQuality: 100, maxWidth: 3500);
       _appendImages(items);
     } catch (error) {
-      if (mounted) notice(context, '${t('warning')}: $error');
-    }
+      if (mounted) notice(context, tr('No se pudo completar la acción. Intenta otra vez.', 'Could not complete this action. Please try again.'));
+    } finally { if (mounted) setState(() => picking = false); }
   }
 
   void _removePhoto(int index) {
-    if (busy) return;
+    if (busy || picking || reviewing || index < 0 || index >= photos.length) return;
     setState(() {
       photos.removeAt(index);
       report = null;
-      ocr = '';
     });
   }
 
@@ -374,32 +372,40 @@ class _ScanTabState extends State<ScanTab> {
     if (busy) return;
     setState(() {
       photos.clear();
-      ocr = '';
       report = null;
       processedPhotos = 0;
     });
   }
 
   Future<void> _analyzePhotos() async {
-    if (busy || photos.isEmpty) return;
+    if (busy || picking || reviewing || photos.isEmpty) return;
     // Copia estable, por si se interrumpe la selección mientras llega un resultado.
     final selected = List<XFile>.of(photos);
-    setState(() { busy = true; processedPhotos = 0; report = null; ocr = ''; });
+    setState(() { busy = true; processedPhotos = 0; report = null; });
     final chunks = <String>[];
-    final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+    var ocrResponded = false;
+    const ocr = MedicineOcrService();
+    String? ocrErrorCode;
     try {
       for (final photo in selected) {
+        if (!mounted) return;
         try {
-          final text = await const MedicineOcrService().recognizePhoto(recognizer, photo.path);
+          final text = await ocr.recognizePhoto(photo.path);
+          ocrResponded = true;
           chunks.add(text.trim());
         } catch (error) {
           chunks.add('');
-          debugPrint('MEDIKIT OCR: fallo en ${photo.path}: $error');
+          ocrErrorCode = switch (error) {
+            PlatformException(:final code) => code,
+            TimeoutException() => 'OCR_TIMEOUT',
+            _ => 'OCR_ENGINE',
+          };
+          debugPrint('MEDIKIT OCR: $error');
         }
         if (mounted) setState(() => processedPhotos++);
       }
     } finally {
-      try { await recognizer.close(); } catch (error) {
+      try { await ocr.close(); } catch (error) {
         debugPrint('MEDIKIT: no se pudo cerrar el OCR: $error');
       }
     }
@@ -407,44 +413,29 @@ class _ScanTabState extends State<ScanTab> {
     final combined = ScanBatch.combineTexts(chunks);
     if (combined.isEmpty) {
       setState(() { busy = false; });
-      notice(context, t('ocr_empty'));
+      final message = t(ocrResponded ? 'ocr_empty' : 'ocr_unavailable');
+      notice(context, ocrResponded || ocrErrorCode == null
+          ? message : '$message ($ocrErrorCode)');
       return;
     }
     try {
-      final result = await widget.ai.analyze(combined,
-        imagePaths: selected.map((photo) => photo.path).toList());
-      if (mounted) setState(() { ocr = result.originalOcr; report = result; });
+      final result = await widget.analyze(combined, selected.map((photo) => photo.path).toList());
+      if (mounted) setState(() { report = result; });
     } catch (error) {
-      if (mounted) notice(context, '${t('warning')}: $error');
+      if (mounted) notice(context, tr('No se pudo completar la acción. Intenta otra vez.', 'Could not complete this action. Please try again.'));
     } finally {
       if (mounted) setState(() { busy = false; });
     }
   }
 
-  Future<void> _editRecognizedText() async {
-    if (busy || report == null) return;
-    final revised = await showDialog<String>(
-      context: context,
-      builder: (_) => _OcrCorrectionDialog(initialText: ocr),
-    );
-    if (!mounted || revised == null || revised.trim().isEmpty || revised == ocr) return;
-    setState(() { busy = true; report = null; });
-    try {
-      // Reanalizar texto corregido sin mezclar nuevamente las lecturas de fotos.
-      final result = await widget.ai.analyze(revised.trim());
-      if (mounted) setState(() { ocr = revised.trim(); report = result; });
-    } catch (error) {
-      if (mounted) notice(context, '${t('warning')}: $error');
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
   Future<void> _review() async {
     final current = report;
-    if (current == null || busy) return;
-    final saved = await widget.onReview(current.medicine, current.catalogMatches);
-    if (saved && mounted) _clearBatch();
+    if (current == null || busy || picking || reviewing) return;
+    setState(() => reviewing = true);
+    try {
+      final saved = await widget.onReview(current.medicine, current.catalogMatches);
+      if (saved && mounted) _clearBatch();
+    } finally { if (mounted) setState(() => reviewing = false); }
   }
 
   Widget _field(String label, String? value) => Padding(
@@ -466,8 +457,8 @@ class _ScanTabState extends State<ScanTab> {
       itemBuilder: (context, index) => SizedBox(width: 114, child: Stack(
         children: [
           Positioned.fill(child: ClipRRect(borderRadius: BorderRadius.circular(18),
-            child: Image.file(File(photos[index].path), fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const ColoredBox(
+            child: Image.file(File(photos[index].path), fit: BoxFit.cover, cacheWidth: 360,
+              errorBuilder: (_, __, ___) => ColoredBox(
                 color: pale, child: Center(child: Icon(Icons.broken_image_outlined,
                   color: muted))))),
           ),
@@ -493,7 +484,7 @@ class _ScanTabState extends State<ScanTab> {
   @override Widget build(BuildContext context) {
     final medicine = report?.medicine;
     return ListView(padding: const EdgeInsets.only(bottom: 32), children: [
-      PageTitle(title: t('scan'), subtitle: t('scan_sub'),
+      PageTitle(title: t('scan'), subtitle: tr('Una o varias fotos del mismo envase.','One or more photos of the same package.'),
         icon: Icons.document_scanner_outlined),
       Padding(padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -504,19 +495,19 @@ class _ScanTabState extends State<ScanTab> {
                 border: Border.all(color: const Color(0xFFCADEDA))),
               child: Column(mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.add_photo_alternate_outlined,
+                  Icon(Icons.add_photo_alternate_outlined,
                     color: pine, size: 43),
                   const SizedBox(height: 12),
                   Padding(padding: const EdgeInsets.symmetric(horizontal: 24),
                     child: Text(t('multi_photo_hint'), textAlign: TextAlign.center,
-                      style: const TextStyle(color: pineDark, fontSize: 13))),
+                      style: TextStyle(color: pineDark, fontSize: 13))),
                 ]))
           else ...[
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               Text('${t('photos')}: ${photos.length}',
                 style: const TextStyle(fontWeight: FontWeight.w800,
                   color: navy, fontSize: 16)),
-              TextButton(onPressed: busy ? null : _clearBatch,
+              TextButton(onPressed: busy || picking || reviewing ? null : _clearBatch,
                 child: Text(t('clear_photos'))),
             ]),
             const SizedBox(height: 8),
@@ -524,20 +515,20 @@ class _ScanTabState extends State<ScanTab> {
           ],
           const SizedBox(height: 16),
           SizedBox(width: double.infinity, child: FilledButton.icon(
-            onPressed: busy ? null : _capture,
+            onPressed: busy || picking || reviewing ? null : _capture,
             icon: const Icon(Icons.camera_alt_outlined),
             label: Text(t('take_photo')))),
           const SizedBox(height: 9),
           SizedBox(width: double.infinity, child: OutlinedButton.icon(
-            onPressed: busy ? null : _fromGallery,
+            onPressed: busy || picking || reviewing ? null : _fromGallery,
             icon: const Icon(Icons.collections_outlined),
             label: Text(t('multi_gallery')))),
           if (photos.isNotEmpty) ...[
             const SizedBox(height: 15),
             SizedBox(width: double.infinity, child: FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: navy),
-              onPressed: busy ? null : _analyzePhotos,
-              icon: const Icon(Icons.auto_awesome_outlined),
+              style: FilledButton.styleFrom(backgroundColor: pineDark, foregroundColor: textOn(pineDark)),
+              onPressed: busy || picking || reviewing ? null : _analyzePhotos,
+              icon: const Icon(Icons.document_scanner_outlined),
               label: Text('${t('analyze_photos')} (${photos.length})'))),
           ],
           if (busy) Padding(padding: const EdgeInsets.symmetric(vertical: 23),
@@ -562,37 +553,14 @@ class _ScanTabState extends State<ScanTab> {
                 _field(t('batch'), medicine?.batch),
                 _field(t('expiry'), medicine?.expiry),
               ]))),
-            const SizedBox(height: 9),
-            OutlinedButton.icon(
-              onPressed: _editRecognizedText,
-              icon: const Icon(Icons.edit_note_rounded),
-              label: Text(t('edit_ocr')),
-            ),
-            if (report!.warning != null) ...[
-              const SizedBox(height: 10),
-              Card(color: const Color(0xFFFFF5E5),
-                child: Padding(padding: const EdgeInsets.all(13),
-                  child: Text(report!.warning!,
-                    style: const TextStyle(color: Color(0xFF895D22),
-                      fontSize: 12, height: 1.4)))),
-            ],
+            const SizedBox(height: 12),
+            Text(tr('Confirma los datos con el envase antes de guardarlos. Puedes editar cualquier campo.',
+              'Check the details against the package before saving. You can edit every field.'),
+              style: const TextStyle(color: muted, fontSize: 13, height: 1.4)),
             const SizedBox(height: 14),
             SizedBox(width: double.infinity, child: FilledButton.icon(
-              onPressed: _review, icon: const Icon(Icons.edit_note_outlined),
-              label: Text(t('review_first')))),
-            const SizedBox(height: 20),
-            Row(children: [
-              Expanded(child: Text(t('ocr'), style: const TextStyle(
-                fontWeight: FontWeight.w900, color: navy, fontSize: 17))),
-              TextButton.icon(onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: ocr));
-                if (context.mounted) notice(context, t('copy'));
-              }, icon: const Icon(Icons.copy_outlined, size: 17),
-                label: Text(t('copy'))),
-            ]),
-            Card(child: Padding(padding: const EdgeInsets.all(16),
-              child: SelectableText(ocr,
-                style: const TextStyle(color: navy, height: 1.45)))),
+              onPressed: reviewing || picking ? null : _review, icon: const Icon(Icons.check_rounded),
+              label: Text(tr('Revisar y guardar','Review and save')))),
           ],
         ])),
     ]);
@@ -604,14 +572,57 @@ class MedicineEditor extends StatefulWidget {
   final Medicine? original;
   final ExtractedMedicine? extracted;
   final List<CatalogMatch> catalogMatches;
+  final ManualCatalog manualCatalog;
+  final String ownerId;
   const MedicineEditor({super.key,required this.store,this.original,this.extracted,
-    this.catalogMatches=const []});
+    this.catalogMatches=const [], required this.manualCatalog, required this.ownerId});
   @override State<MedicineEditor> createState()=>_MedicineEditorState();
 }
 class _MedicineEditorState extends State<MedicineEditor> {
   final key=GlobalKey<FormState>();
   late final List<TextEditingController> ctrls;
-  bool saving=false;
+  bool saving=false, suggestionsLoading=false;
+  Timer? _suggestionTimer;
+  List<CatalogMatch> suggestions=[];
+  int _queryVersion=0;
+  Future<void> _suggest(String value) async {
+    _suggestionTimer?.cancel();
+    final version=++_queryVersion;
+    if(saving)return;
+    if(value.trim().length<3){setState((){suggestions=[];suggestionsLoading=false;});return;}
+    _suggestionTimer=Timer(const Duration(milliseconds:260),() async {
+      if(!mounted||version!=_queryVersion)return;
+      setState(()=>suggestionsLoading=!widget.manualCatalog.ready);
+      try{
+        await widget.manualCatalog.load();
+        if(!mounted||version!=_queryVersion)return;
+        final result=widget.manualCatalog.suggest(value);
+        setState((){suggestions=result;suggestionsLoading=false;});
+      }catch(_){if(mounted&&version==_queryVersion)setState((){suggestions=[];suggestionsLoading=false;});}
+    });
+  }
+  void _applySuggestion(CatalogMatch m){
+    _suggestionTimer?.cancel();_queryVersion++;
+    setState((){
+      ctrls[0].text=m.name;
+      if(m.strength.trim().isNotEmpty)ctrls[1].text=m.strength;
+      if(m.form.trim().isNotEmpty)ctrls[2].text=m.form;
+      suggestions=[];suggestionsLoading=false;
+    });
+    FocusScope.of(context).unfocus();
+  }
+  Widget _suggestionList()=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    if(suggestionsLoading)Padding(padding:const EdgeInsets.only(bottom:12),child:Text(tr('Buscando coincidencias…','Finding matches…'),style:const TextStyle(color:muted,fontSize:13))),
+    if(suggestions.isNotEmpty)...[
+      Text(tr('Sugerencias del catálogo','Catalog suggestions'),style:TextStyle(color:pine,fontWeight:FontWeight.w700)),
+      const SizedBox(height:6),
+      Card(child:Column(children:[for(final m in suggestions)ListTile(
+        dense:true,title:Text(m.name,maxLines:2,overflow:TextOverflow.ellipsis),
+        subtitle:Text([if(m.strength.isNotEmpty)m.strength,if(m.form.isNotEmpty)m.form].join(' · '),maxLines:2,overflow:TextOverflow.ellipsis),
+        trailing:Icon(Icons.north_west_rounded,color:pine,size:18),onTap:saving?null:()=>_applySuggestion(m),
+      )])),const SizedBox(height:12),
+    ],
+  ]);
   @override void initState(){
     super.initState();
     final m=widget.original,e=widget.extracted;
@@ -626,10 +637,11 @@ class _MedicineEditorState extends State<MedicineEditor> {
       TextEditingController(text:m?.notes??''),
     ];
   }
-  @override void dispose(){for(final c in ctrls){c.dispose();}super.dispose();}
+  @override void dispose(){_suggestionTimer?.cancel();for(final c in ctrls){c.dispose();}super.dispose();}
   Widget field(int idx,String title,{bool mandatory=false,bool number=false,int lines=1})=>Padding(
     padding:const EdgeInsets.only(bottom:13),child:TextFormField(
-      controller:ctrls[idx],maxLines:lines,
+      controller:ctrls[idx],maxLines:lines,enabled:!saving,
+      onChanged:idx==0?_suggest:null,
       keyboardType:number?TextInputType.number:null,
       decoration:InputDecoration(labelText:title),
       validator:(s){
@@ -646,16 +658,19 @@ class _MedicineEditorState extends State<MedicineEditor> {
     ));
   Future<void> pickDate()async{
     final now=DateTime.now();
-    final current=DateTime.tryParse(ctrls[6].text)??now;
+    final parsed=DateTime.tryParse(ctrls[6].text)??now;
+    final current=parsed.isBefore(DateTime(2000))||parsed.isAfter(DateTime(2100))?now:parsed;
     final date=await showDatePicker(context:context,initialDate:current,
       firstDate:DateTime(2000),lastDate:DateTime(2100));
-    if(date!=null)ctrls[6].text=formatDate(date);
+    if(date!=null&&mounted)ctrls[6].text=formatDate(date);
   }
   Future<void> save()async{
     if(!key.currentState!.validate()||saving)return;
+    _suggestionTimer?.cancel();_queryVersion++;
     setState(()=>saving=true);
     try{
       final data=Medicine(
+        profileId:widget.ownerId,
         id:widget.original?.id??DateTime.now().microsecondsSinceEpoch.toString(),
         name:ctrls[0].text.trim(),strength:ctrls[1].text.trim(),form:ctrls[2].text.trim(),
         quantity:int.parse(ctrls[3].text),minimumStock:int.parse(ctrls[4].text),
@@ -667,40 +682,38 @@ class _MedicineEditorState extends State<MedicineEditor> {
     finally{if(mounted)setState(()=>saving=false);}
   }
   Future<void> delete()async{
-    if(widget.original==null)return;
+    if(widget.original==null||saving)return;
     final yes=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(
       title:Text(t('confirm_delete')),content:Text(t('delete_desc')),
       actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:Text(t('cancel'))),
         TextButton(onPressed:()=>Navigator.pop(c,true),child:Text(t('delete')))]));
-    if(yes!=true)return;
+    if(yes!=true||!mounted||saving)return;
+    setState(()=>saving=true);
     try{await widget.store.deleteMedicine(widget.original!.id);if(mounted)Navigator.pop(context);}
-    catch(e){if(mounted)notice(context,'$e');}
+    catch(e){if(mounted){setState(()=>saving=false);notice(context,tr('No se pudo eliminar.','Could not delete.'));}}
   }
   @override Widget build(BuildContext context) => Scaffold(
     appBar:AppBar(title:Text(t(widget.original==null?'new_med':'edit_med')),
       actions:widget.original!=null?[IconButton(onPressed:delete,icon:const Icon(Icons.delete_outline,color:danger))]:null),
     body:Form(key:key,child:ListView(padding:const EdgeInsets.all(20),children:[
-      field(0,t('name'),mandatory:true),field(1,t('strength')),field(2,t('form')),
+      Row(children:[ProfileAvatar(profile:widget.store.profileFor(widget.ownerId),radius:15),const SizedBox(width:9),Expanded(child:Text(profileName(widget.store.profileFor(widget.ownerId)),style:const TextStyle(fontWeight:FontWeight.w700)))]),const SizedBox(height:16),
+      field(0,t('name'),mandatory:true),_suggestionList(),field(1,t('strength')),field(2,t('form')),
       Row(children:[Expanded(child:field(3,t('quantity'),number:true)),const SizedBox(width:10),
         Expanded(child:field(4,t('minimum'),number:true))]),
       field(5,t('batch')),
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Expanded(child:field(6,'${t('expiry')} (AAAA-MM-DD)')),
-        IconButton(onPressed:pickDate,icon:const Icon(Icons.calendar_month_outlined,color:pine)),
+        IconButton(onPressed:pickDate,icon:Icon(Icons.calendar_month_outlined,color:pine)),
       ]),
       field(7,t('notes'),lines:3),
       if(widget.catalogMatches.isNotEmpty)...[
-        Text(t('catalog_title'),style:const TextStyle(fontWeight:FontWeight.w900,color:navy)),
+        Text(tr('Otras coincidencias del catálogo','Other catalog matches'),style:const TextStyle(fontWeight:FontWeight.w900,color:navy)),
         const SizedBox(height:6),
         ...widget.catalogMatches.take(4).map((m)=>Card(child:ListTile(
-          title:Text(m.name),subtitle:Text('${m.strength} · ${m.form} · ${m.source}',
+          title:Text(m.name),subtitle:Text([m.strength,m.form].where((v)=>v.isNotEmpty).join(' · '),
             style:const TextStyle(fontSize:11,color:muted)),
-          trailing:const Icon(Icons.add_circle_outline,color:pine),
-          onTap:()=>setState((){
-            ctrls[0].text=m.name;
-            if(m.strength.isNotEmpty)ctrls[1].text=m.strength;
-            if(m.form.isNotEmpty)ctrls[2].text=m.form;
-          }),
+          trailing:Icon(Icons.add_circle_outline,color:pine),
+          onTap:saving?null:()=>_applySuggestion(m),
         ))),
         const SizedBox(height:10),
       ],
@@ -713,11 +726,12 @@ class _MedicineEditorState extends State<MedicineEditor> {
 class ScheduleTab extends StatelessWidget {
   final MedicineStore store;
   final MediKitNotifications notifications;
+  final DoseHistory history;
   final VoidCallback onAlerts;
   const ScheduleTab({super.key, required this.store,
-    required this.notifications, required this.onAlerts});
+    required this.notifications, required this.onAlerts, required this.history});
   Future<void> editor(BuildContext context,[MedicineSchedule? schedule])async{
-    if(store.medicines.isEmpty){notice(context,t('choose_med'));return;}
+    if(store.currentMedicines.isEmpty){notice(context,t('choose_med'));return;}
     await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>ScheduleEditor(
       store:store,original:schedule)));
   }
@@ -729,9 +743,10 @@ class ScheduleTab extends StatelessWidget {
     if(yes==true){try{await store.deleteSchedule(s.id);}catch(e){if(context.mounted)notice(context,'$e');}}
   }
   @override Widget build(BuildContext context){
-    final items=[...store.schedules]..sort((a,b)=>(a.hour*60+a.minute).compareTo(b.hour*60+b.minute));
+    final items=[...store.currentSchedules]..sort((a,b)=>(a.hour*60+a.minute).compareTo(b.hour*60+b.minute));
     return Column(children:[
       PageTitle(title:t('schedule'),subtitle:t('schedule_sub'),icon:Icons.alarm_on_outlined),
+      Padding(padding:const EdgeInsets.fromLTRB(20,0,20,10),child:Card(child:ListTile(leading:Icon(Icons.fact_check_outlined,color:pine),title:Text(tr('Tomas de hoy e historial','Today and dose history')),trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>DoseLogScreen(store:store,history:history)))))),
       if (!notifications.enabled || !notifications.permissionGranted)
         Padding(padding:const EdgeInsets.fromLTRB(20,0,20,12), child:Card(
           child:ListTile(
@@ -748,23 +763,23 @@ class ScheduleTab extends StatelessWidget {
         ]))):ListView.builder(padding:const EdgeInsets.symmetric(horizontal:20),
         itemCount:items.length,itemBuilder:(context,i){
           final s=items[i];
-          final m=store.medicines.where((m)=>m.id==s.medicineId);
+          final m=store.currentMedicines.where((m)=>m.id==s.medicineId);
           final name=m.isEmpty?t('unknown'):m.first.name;
           final days=s.weekdays.length==7?t('everyday'):s.weekdays.join(' · ');
           return Padding(padding:const EdgeInsets.only(bottom:10),child:Card(child:ListTile(
             contentPadding:const EdgeInsets.fromLTRB(13,11,5,11),
-            leading:CircleAvatar(backgroundColor:pale,child:const Icon(Icons.access_time,color:pine)),
+            leading:CircleAvatar(backgroundColor:pale,child:Icon(Icons.access_time,color:pine)),
             title:Text('${s.timeLabel} · $name',style:const TextStyle(fontWeight:FontWeight.w900,color:navy)),
             subtitle:Text([days,if(s.dose.isNotEmpty)s.dose,if(s.notes.isNotEmpty)s.notes].join(' · '),
               maxLines:2,overflow:TextOverflow.ellipsis),
             trailing:Row(mainAxisSize:MainAxisSize.min,children:[
-              IconButton(onPressed:()=>editor(context,s),icon:const Icon(Icons.edit_outlined,color:pine)),
+              IconButton(onPressed:()=>editor(context,s),icon:Icon(Icons.edit_outlined,color:pine)),
               IconButton(onPressed:()=>remove(context,s),icon:const Icon(Icons.delete_outline,color:danger)),
             ]),onTap:()=>editor(context,s),
           )));
         })),
       Padding(padding:const EdgeInsets.fromLTRB(20,9,20,16),child:SizedBox(width:double.infinity,
-        child:FilledButton.icon(onPressed:store.medicines.isEmpty?null:()=>editor(context),
+        child:FilledButton.icon(onPressed:store.currentMedicines.isEmpty?null:()=>editor(context),
           icon:const Icon(Icons.add_alarm_outlined),label:Text(t('new_schedule'))))),
     ]);
   }
@@ -786,21 +801,22 @@ class _ScheduleEditorState extends State<ScheduleEditor>{
   @override void initState(){
     super.initState();
     final s=widget.original;
-    medId=s?.medicineId??widget.store.medicines.first.id;
+    medId=s?.medicineId??widget.store.currentMedicines.first.id;
     time=TimeOfDay(hour:s?.hour??8,minute:s?.minute??0);
     selectedDays=(s?.weekdays??[1,2,3,4,5,6,7]).toSet();
     meal=s?.mealTiming??'';
     dose=TextEditingController(text:s?.dose??'');
     notes=TextEditingController(text:s?.notes??'');
-    start=TextEditingController(text:s?.startDate??'');
+    start=TextEditingController(text:s?.startDate??formatDate(DateTime.now()));
     end=TextEditingController(text:s?.endDate??'');
   }
   @override void dispose(){for(final c in [dose,notes,start,end]){c.dispose();}super.dispose();}
   Future<void> pickDay(TextEditingController c)async{
-    final current=DateTime.tryParse(c.text)??DateTime.now();
+    final parsed=DateTime.tryParse(c.text)??DateTime.now();
+    final current=parsed.isBefore(DateTime(2000))||parsed.isAfter(DateTime(2100))?DateTime.now():parsed;
     final date=await showDatePicker(context:context,initialDate:current,
       firstDate:DateTime(2000),lastDate:DateTime(2100));
-    if(date!=null)setState(()=>c.text=formatDate(date));
+    if(date!=null&&mounted)setState(()=>c.text=formatDate(date));
   }
   Future<void> save()async{
     if(busy||selectedDays.isEmpty){notice(context,t('days'));return;}
@@ -830,13 +846,13 @@ class _ScheduleEditorState extends State<ScheduleEditor>{
         Text(t('medicine'),style:const TextStyle(fontWeight:FontWeight.w800,color:navy)),
         const SizedBox(height:8),
         DropdownButtonFormField<String>(initialValue:medId,isExpanded:true,
-          items:widget.store.medicines.map((m)=>DropdownMenuItem(value:m.id,
+          items:widget.store.currentMedicines.map((m)=>DropdownMenuItem(value:m.id,
             child:Text(m.name,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
           onChanged:(v){if(v!=null)setState(()=>medId=v);}),
         const SizedBox(height:16),
         OutlinedButton.icon(onPressed:()async{
           final chosen=await showTimePicker(context:context,initialTime:time);
-          if(chosen!=null)setState(()=>time=chosen);
+          if(chosen!=null&&mounted)setState(()=>time=chosen);
         },icon:const Icon(Icons.access_time),label:Text('${t('time')}: ${time.format(context)}')),
         const SizedBox(height:16),
         Text(t('days'),style:const TextStyle(fontWeight:FontWeight.w800,color:navy)),
@@ -872,12 +888,12 @@ class _ScheduleEditorState extends State<ScheduleEditor>{
 
 class SettingsTab extends StatelessWidget{
   final MedicineStore store;
-  final CatalogService catalog;
-  final MediKitAI ai;
+  final LocalAccess access;
+  final DoseHistory history;
   final MediKitNotifications notifications;
   final VoidCallback onAlerts;
-  const SettingsTab({super.key, required this.store, required this.catalog,
-    required this.ai, required this.notifications, required this.onAlerts});
+  const SettingsTab({super.key, required this.store, required this.access,
+    required this.history, required this.notifications, required this.onAlerts});
   Future<void> restore(BuildContext context)async{
     try{
       final value=await showDialog<String>(context:context,
@@ -895,9 +911,22 @@ class SettingsTab extends StatelessWidget{
   }
   @override Widget build(BuildContext context)=>ListView(
     padding:const EdgeInsets.only(bottom:32),children:[
-      PageTitle(title:t('settings'),subtitle:t('settings_sub'),icon:Icons.tune_outlined),
+      PageTitle(title:tr('Perfil','Profile'),subtitle:tr('Tu cuenta y preferencias','Your account and preferences'),icon:Icons.person_outline),
       Padding(padding:const EdgeInsets.symmetric(horizontal:20),child:Column(
         crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Card(child:Column(children:[
+          ListTile(leading:CircleAvatar(backgroundColor:pale,child:Icon(Icons.person_rounded,color:pine)),
+            title:Text(access.name.isEmpty?tr('Modo invitado','Guest mode'):access.name),
+            subtitle:Text(tr('Datos guardados en este dispositivo','Data stored on this device')),
+            trailing:TextButton(onPressed:access.lock,child:Text(access.hasAccount?tr('Bloquear','Lock'):tr('Acceso','Access')))),
+          const Divider(height:1),
+          ListTile(leading:Icon(Icons.group_outlined,color:pine),title:Text(tr('Perfiles familiares','Family profiles')),
+            subtitle:Text(tr('${store.profiles.length} perfiles','${store.profiles.length} profiles')),trailing:const Icon(Icons.chevron_right),
+            onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>FamilyProfilesScreen(store:store)))),
+          const Divider(height:1),
+          ListTile(leading:Icon(Icons.fact_check_outlined,color:pine),title:Text(tr('Historial de tomas','Dose history')),trailing:const Icon(Icons.chevron_right),
+            onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>DoseLogScreen(store:store,history:history)))),
+        ])),const SizedBox(height:22),
         Text(t('lang'),style:const TextStyle(fontSize:18,fontWeight:FontWeight.w900,color:navy)),
         const SizedBox(height:10),
         Card(child:Padding(padding:const EdgeInsets.all(15),child:SegmentedButton<String>(
@@ -914,49 +943,32 @@ class SettingsTab extends StatelessWidget{
           fontSize:18,fontWeight:FontWeight.w900,color:navy)),
         const SizedBox(height:9),
         Card(child:ListTile(
-          leading:const Icon(Icons.notifications_active_outlined,color:pine),
+          leading:Icon(Icons.notifications_active_outlined,color:pine),
           title:Text(t('notify_settings')),
           subtitle:Text(notifications.enabled && notifications.permissionGranted
             ? t('notify_on') : t('notify_off')),
           trailing:const Icon(Icons.chevron_right), onTap:onAlerts,
         )),
         const SizedBox(height:22),
-        Text(t('engine'),style:const TextStyle(fontSize:18,fontWeight:FontWeight.w900,color:navy)),
+        Text(tr('Apariencia','Appearance'),style:const TextStyle(fontSize:18,fontWeight:FontWeight.w700,color:navy)),
         const SizedBox(height:9),
-        Card(child:Column(children:[
-          ListTile(leading:const Icon(Icons.text_fields,color:pine),title:const Text('Google ML Kit OCR'),
-            subtitle:Text(t('ocr'))),
-          const Divider(height:1),
-          ListTile(leading:Icon(ai.nerReady?Icons.check_circle:Icons.error_outline,
-            color:ai.nerReady?pine:warning),title:const Text('TFLite NER'),
-            subtitle:Text(t(ai.nerReady?'ai_ready':'ai_fallback'))),
-          const Divider(height:1),
-          ListTile(leading:Icon(Icons.calendar_month,color:ai.visualReady?pine:warning),
-            title:Text(t('date_model')),
-            subtitle:Text(t(ai.visualReady?'date_visual_ready':'date_visual_no'))),
-          const Divider(height:1),
-          ListTile(leading:const Icon(Icons.menu_book_outlined,color:pine),
-            title:Text(t('catalog')),
-            subtitle:Text('${catalog.length} ${t('catalog_loaded')}')),
-        ])),
-        if(ai.loadWarning!=null)...[
-          const SizedBox(height:10),Text(ai.loadWarning!,style:const TextStyle(fontSize:12,color:danger)),
-        ],
-        if(catalog.error!=null)...[
-          const SizedBox(height:10),Text(catalog.error!,style:const TextStyle(fontSize:12,color:danger)),
-        ],
+        Card(child:Column(children:[for(final p in palettes)ListTile(
+          leading:Row(mainAxisSize:MainAxisSize.min,children:[CircleAvatar(radius:12,backgroundColor:p.primary),const SizedBox(width:3),CircleAvatar(radius:9,backgroundColor:p.accent)]),
+          title:Text(p.name),trailing:appPalette.value.id==p.id?Icon(Icons.check_circle,color:pine):null,
+          onTap:()async{try{await changePalette(p);}catch(_){if(context.mounted)notice(context,tr('No se pudo guardar el tema.','Could not save theme.'));}},
+        )])),
         const SizedBox(height:22),
         Text(t('backup'),style:const TextStyle(fontSize:18,fontWeight:FontWeight.w900,color:navy)),
         const SizedBox(height:9),
         Card(child:Column(children:[
-          ListTile(leading:const Icon(Icons.copy_all_outlined,color:pine),
+          ListTile(leading:Icon(Icons.copy_all_outlined,color:pine),
             title:Text(t('copy_backup')),trailing:const Icon(Icons.chevron_right),
             onTap:()async{
               await Clipboard.setData(ClipboardData(text:store.exportJson()));
               if(context.mounted)notice(context,t('backup_copied'));
             }),
           const Divider(height:1),
-          ListTile(leading:const Icon(Icons.restore_outlined,color:pine),
+          ListTile(leading:Icon(Icons.restore_outlined,color:pine),
             title:Text(t('import_backup')),trailing:const Icon(Icons.chevron_right),
             onTap:()=>restore(context)),
         ])),
@@ -964,7 +976,7 @@ class SettingsTab extends StatelessWidget{
         Text(t('about'),style:const TextStyle(fontSize:18,fontWeight:FontWeight.w900,color:navy)),
         const SizedBox(height:9),
         Card(child:ListTile(
-          leading:const Icon(Icons.privacy_tip_outlined,color:pine),
+          leading:Icon(Icons.privacy_tip_outlined,color:pine),
           title:Text(t('privacy_title')),
           trailing:const Icon(Icons.chevron_right),
           onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
@@ -973,7 +985,7 @@ class SettingsTab extends StatelessWidget{
         const SizedBox(height:9),
         Card(child:Padding(padding:const EdgeInsets.all(17),child:Column(
           crossAxisAlignment:CrossAxisAlignment.start,children:[
-          const Text('MEDIKIT · 7.0',style:TextStyle(color:navy,fontSize:18,fontWeight:FontWeight.w900)),
+          const Text('MEDIKIT · 8.0',style:TextStyle(color:navy,fontSize:18,fontWeight:FontWeight.w900)),
           const SizedBox(height:9),Text(t('about_short'),
             style:const TextStyle(color:muted,fontSize:12,height:1.5)),
         ]))),
@@ -1001,36 +1013,3 @@ class _PasteBackupDialogState extends State<_PasteBackupDialog> {
 }
 
 
-/// Edición explícita del texto OCR; evita guardar predicciones basadas en una lectura errónea.
-class _OcrCorrectionDialog extends StatefulWidget {
-  final String initialText;
-  const _OcrCorrectionDialog({required this.initialText});
-  @override State<_OcrCorrectionDialog> createState() => _OcrCorrectionDialogState();
-}
-class _OcrCorrectionDialogState extends State<_OcrCorrectionDialog> {
-  late final TextEditingController controller;
-  @override void initState() {
-    super.initState();
-    controller = TextEditingController(text: widget.initialText);
-  }
-  @override void dispose() { controller.dispose(); super.dispose(); }
-  @override Widget build(BuildContext context) => AlertDialog(
-    title: Text(t('edit_ocr')),
-    content: SizedBox(
-      width: double.maxFinite,
-      child: TextField(
-        controller: controller,
-        maxLines: 14,
-        minLines: 8,
-        decoration: InputDecoration(hintText: t('ocr_text_hint')),
-      ),
-    ),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(context), child: Text(t('cancel'))),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, controller.text),
-        child: Text(t('analyze_again')),
-      ),
-    ],
-  );
-}

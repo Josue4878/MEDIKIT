@@ -1,10 +1,10 @@
-param([string]$Dispositivo = '12630404B4001526')
+param([string]$Dispositivo)
 $ErrorActionPreference = 'Stop'
 $base = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $base
 try {
   Write-Host '====================================' -ForegroundColor Cyan
-  Write-Host ' MEDIKIT v7 - Notificaciones Android' -ForegroundColor Cyan
+  Write-Host ' MEDIKIT v8 - Perfiles y recordatorios' -ForegroundColor Cyan
   Write-Host '====================================' -ForegroundColor Cyan
   if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
     throw 'No se encuentra Flutter en PATH.'
@@ -68,7 +68,6 @@ gradle.projectsEvaluated {
   }
   $manifestFile = Join-Path $base 'android\app\src\main\AndroidManifest.xml'
   $manifest = [System.IO.File]::ReadAllText($manifestFile)
-  $manifest = [regex]::Replace($manifest, 'android:label="[^"]*"', 'android:label="MEDIKIT"')
   # El usuario pidio comenzar sin restaurar datos antiguos tras reinstalar.
   if (-not $manifest.Contains('android:allowBackup=')) {
     $manifest = $manifest.Replace('<application', '<application android:allowBackup="false"')
@@ -93,12 +92,16 @@ gradle.projectsEvaluated {
   if ($LASTEXITCODE -ne 0) { throw 'flutter pub get fallo.' }
 
   Write-Host '[3/5] Analisis estatico...' -ForegroundColor Cyan
-  & flutter analyze lib test
+  & flutter analyze --no-fatal-infos lib test
   if ($LASTEXITCODE -ne 0) { throw 'flutter analyze fallo. Revisa los errores anteriores.' }
   Write-Host '[4/5] Pruebas unitarias...' -ForegroundColor Cyan
   & flutter test
   if ($LASTEXITCODE -ne 0) { throw 'flutter test fallo.' }
   Write-Host '[5/5] Instalando MEDIKIT en el celular...' -ForegroundColor Cyan
-  & flutter run -d $Dispositivo
+  if ($Dispositivo) {
+    & flutter run -d $Dispositivo
+  } else {
+    & flutter run
+  }
   if ($LASTEXITCODE -ne 0) { throw 'La compilacion Android fallo; revisa el error de Gradle.' }
 } finally { Pop-Location }

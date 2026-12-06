@@ -1,5 +1,6 @@
 class Medicine {
   final String id;
+  final String profileId;
   final String name;
   final String strength;
   final String form;
@@ -12,6 +13,7 @@ class Medicine {
 
   const Medicine({
     required this.id,
+    this.profileId = 'personal',
     required this.name,
     this.strength = '',
     this.form = '',
@@ -28,6 +30,7 @@ class Medicine {
     int? minimumStock, String? batch, String? expiry, String? notes,
   }) => Medicine(
     id: id,
+    profileId: profileId,
     name: name ?? this.name,
     strength: strength ?? this.strength,
     form: form ?? this.form,
@@ -59,13 +62,14 @@ class Medicine {
   bool get nearExpiry => daysToExpiry != null && daysToExpiry! >= 0 && daysToExpiry! <= 30;
 
   Map<String, dynamic> toJson() => {
-    'id': id, 'name': name, 'strength': strength, 'form': form,
+    'id': id, 'profileId': profileId, 'name': name, 'strength': strength, 'form': form,
     'quantity': quantity, 'minimumStock': minimumStock, 'batch': batch,
     'expiry': expiry, 'notes': notes, 'createdAt': createdAt.toIso8601String(),
   };
 
   factory Medicine.fromJson(Map<String, dynamic> json) => Medicine(
     id: '${json['id'] ?? ''}',
+    profileId: '${json['profileId'] ?? 'personal'}',
     name: '${json['name'] ?? ''}',
     strength: '${json['strength'] ?? ''}',
     form: '${json['form'] ?? ''}',

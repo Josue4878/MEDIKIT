@@ -35,5 +35,10 @@ gradle.projectsEvaluated {
                     sourceCompatibility = "17"
                     targetCompatibility = "17"
                 }
+            plugin.tasks
+                .withType(org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile::class.java)
+                .configureEach {
+                    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+                }
         }
 }

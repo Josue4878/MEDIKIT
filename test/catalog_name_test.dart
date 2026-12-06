@@ -2,6 +2,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:medikit/services/catalog_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('carga una sola vez el índice real en segundo plano', () async {
+    final packagedCatalog = CatalogService();
+    final loading = packagedCatalog.load();
+    expect(packagedCatalog.load(), same(loading));
+    await loading;
+
+    expect(packagedCatalog.error, isNull);
+    expect(packagedCatalog.loaded, isTrue);
+    expect(packagedCatalog.length, greaterThan(1000));
+    final matches = packagedCatalog.namesFromOcr('AMOXICILINA\n500 mg');
+    expect(matches.map((match) => match.observedName), contains('AMOXICILINA'));
+  });
+
   late CatalogService catalog;
   setUp(() {
     catalog = CatalogService.forTesting([

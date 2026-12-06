@@ -8,6 +8,8 @@ class PlannedNotice {
   final DateTime when;
   final String medicineName;
   final String detail;
+  final String profileId;
+  final String? scheduleId;
   final bool repeatsWeekly;
 
   const PlannedNotice({
@@ -16,6 +18,8 @@ class PlannedNotice {
     required this.when,
     required this.medicineName,
     this.detail = '',
+    this.profileId = 'personal',
+    this.scheduleId,
     this.repeatsWeekly = false,
   });
 }
@@ -69,7 +73,7 @@ class NotificationPlanner {
                 (start != null && first.isBefore(start))) continue;
             output.add(PlannedNotice(
               key: 'med:${s.id}:weekly:$weekday', type: 'reminder',
-              when: first, medicineName: medicine.name,
+              when: first, medicineName: medicine.name, profileId: medicine.profileId, scheduleId: s.id,
               detail: [if (s.dose.isNotEmpty) s.dose, if (s.notes.isNotEmpty) s.notes].join(' · '),
               repeatsWeekly: true,
             ));
@@ -84,7 +88,7 @@ class NotificationPlanner {
             if (!when.isAfter(now)) continue;
             output.add(PlannedNotice(
               key: 'med:${s.id}:date:${formatDate(day)}', type: 'reminder',
-              when: when, medicineName: medicine.name,
+              when: when, medicineName: medicine.name, profileId: medicine.profileId, scheduleId: s.id,
               detail: [if (s.dose.isNotEmpty) s.dose, if (s.notes.isNotEmpty) s.notes].join(' · '),
             ));
           }
@@ -101,7 +105,7 @@ class NotificationPlanner {
           if (!when.isAfter(now)) continue;
           output.add(PlannedNotice(
             key: 'expiry:${med.id}:$daysBefore', type: 'expiry',
-            when: when, medicineName: med.name,
+            when: when, medicineName: med.name, profileId: med.profileId,
             detail: daysBefore.toString(),
           ));
         }

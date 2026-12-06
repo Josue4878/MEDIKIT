@@ -4,10 +4,17 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val standaloneInstall = providers.gradleProperty("medikitStandalone").orNull == "true"
+
 android {
     namespace = "com.example.medikit"
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
+
+    androidResources {
+        // El OCR nativo de ML Kit abre archivos de modelo por descriptor.
+        noCompress += listOf("binarypb", "bincfg", "pb", "fb", "conv_model", "lstm_model", "tflite")
+    }
 
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
@@ -18,6 +25,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.example.medikit"
+        manifestPlaceholders["medikitAppLabel"] = "MEDIKIT"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 26
@@ -32,6 +40,10 @@ android {
 
     buildTypes {
         release {
+            if (standaloneInstall) {
+                applicationIdSuffix = ".standalone"
+                manifestPlaceholders["medikitAppLabel"] = "MEDIKIT Prueba"
+            }
             // MEDIKIT_R8_RULES
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // TODO: Add your own signing config for the release build.
@@ -53,6 +65,7 @@ flutter {
 
 // Required by flutter_local_notifications 19.5.0 (scheduled notifications).
 dependencies {
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     // Avoid known Android 12L+ desugaring/WindowManager crashes on some devices.
     implementation("androidx.window:window:1.0.0")

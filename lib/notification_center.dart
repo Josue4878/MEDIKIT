@@ -5,6 +5,8 @@ import 'services/medikit_notifications.dart';
 import 'services/medicine_store.dart';
 import 'services/notification_planner.dart';
 import 'theme.dart';
+import 'features/family_profiles.dart';
+import 'features/access_screen.dart';
 
 /// In-app overview of current warnings and future local reminders.
 /// This is not a history of delivered notifications.
@@ -29,7 +31,7 @@ class NotificationCenterScreen extends StatelessWidget {
         body: ListView(padding: const EdgeInsets.fromLTRB(18, 12, 18, 28), children: [
           Card(child: Column(children: [
             SwitchListTile.adaptive(
-              secondary: const Icon(Icons.notifications_active_outlined, color: pine),
+              secondary: Icon(Icons.notifications_active_outlined, color: pine),
               title: Text(t('notify_enable')),
               subtitle: Text(notifications.enabled && notifications.permissionGranted
                   ? t('notify_on') : t('notify_off')),
@@ -84,7 +86,7 @@ class NotificationCenterScreen extends StatelessWidget {
           if (notifications.error != null) Card(
             color: const Color(0xFFFFF1E5),
             child: Padding(padding: const EdgeInsets.all(14),
-              child: Text(notifications.error!, style: const TextStyle(color: Colors.brown))),
+              child: Text(tr('No se pudieron actualizar todos los avisos. Revisa los permisos e inténtalo de nuevo.','Could not update all alerts. Check permissions and try again.'), style: const TextStyle(color: Colors.brown))),
           ),
           Padding(padding: const EdgeInsets.fromLTRB(6, 8, 6, 12), child: Text(
             '${t('notify_scheduled')}: ${notifications.pendingCount}',
@@ -93,9 +95,9 @@ class NotificationCenterScreen extends StatelessWidget {
           if (low.isEmpty && expiring.isEmpty) Padding(
             padding: const EdgeInsets.all(12), child: Text(t('notify_no_alerts'))),
           ...low.map((m) => _warningTile(Icons.inventory_2_outlined, m.name,
-                '${t('notify_low_prefix')}: ${m.quantity} / ${m.minimumStock}', danger)),
+                '${profileName(store.profileFor(m.profileId))} · ${t('notify_low_prefix')}: ${m.quantity} / ${m.minimumStock}', danger)),
           ...expiring.map((m) => _warningTile(Icons.event_busy_outlined, m.name,
-                '${t('expiry')}: ${m.expiry}', warning)),
+                '${profileName(store.profileFor(m.profileId))} · ${t('expiry')}: ${m.expiry}', warning)),
           const SizedBox(height: 16),
           _heading(t('notify_next')),
           if (planned.isEmpty) Padding(padding: const EdgeInsets.all(12),
@@ -104,7 +106,7 @@ class NotificationCenterScreen extends StatelessWidget {
             leading: Icon(item.type == 'reminder'
                 ? Icons.alarm_outlined : Icons.calendar_month_outlined, color: pine),
             title: Text(item.medicineName, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text('${formatDate(item.when)} · '
+            subtitle: Text('${profileName(store.profileFor(item.profileId))} · ${formatDate(item.when)} · '
                 '${item.when.hour.toString().padLeft(2, '0')}:'
                 '${item.when.minute.toString().padLeft(2, '0')}'
                 '${item.repeatsWeekly ? ' · ${t('notify_weekly')}' : ''}'),

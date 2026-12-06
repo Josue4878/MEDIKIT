@@ -8,6 +8,7 @@ import 'package:timezone/timezone.dart' as tz;
 import '../l10n.dart';
 import 'medicine_store.dart';
 import 'notification_planner.dart';
+import 'reminder_action.dart';
 
 /// Local, opt-in Android notifications. No remote server or medical advice.
 /// The inexact mode avoids the highly restricted USE_EXACT_ALARM permission.
@@ -55,7 +56,7 @@ class MediKitNotifications extends ChangeNotifier {
   bool get canSchedule => ready && enabled && permissionGranted && _timezoneReady;
   bool get timezoneReady => _timezoneReady;
 
-  Future<void> initialize() async {
+  Future<void> initialize({Future<void> Function()? onDoseRecorded}) async {
     try {
       _preferences = await SharedPreferences.getInstance();
       final prefs = _preferences!;
@@ -74,6 +75,12 @@ class MediKitNotifications extends ChangeNotifier {
       }
       await _plugin.initialize(
         const InitializationSettings(android: AndroidInitializationSettings('ic_stat_medikit')),
+        onDidReceiveNotificationResponse: (response) async {
+          if (response.actionId == markTakenAction && await recordNotificationTaken(response.payload)) {
+            await onDoseRecorded?.call();
+          }
+        },
+        onDidReceiveBackgroundNotificationResponse: medikitNotificationActionBackground,
       );
       permissionGranted = await _notificationsAreEnabled();
     } catch (e) {
@@ -208,24 +215,37 @@ class MediKitNotifications extends ChangeNotifier {
         includeReminders: reminders,
         includeExpiry: expiry,
       );
+      final schedulesById = {for (final s in store.schedules) s.id: s};
+      final medicinesById = {for (final m in store.medicines) m.id: m};
       for (final item in notices) {
         final es = appLanguage.value == 'es';
+        final profile = store.profileFor(item.profileId);
+        final person = profile.name.isEmpty ? (es ? 'Mi perfil' : 'My profile') : profile.name;
         final title = item.type == 'reminder'
-            ? (es ? 'Hora de tu medicamento' : 'Medication reminder')
-            : (es ? 'Revisa la caducidad' : 'Check expiration date');
+            ? (es ? 'Hora del medicamento · $person' : 'Medication reminder · $person')
+            : (es ? 'Revisa la caducidad · $person' : 'Check expiration date · $person');
         final body = item.type == 'reminder'
             ? (item.detail.isEmpty ? item.medicineName : '${item.medicineName} · ${item.detail}')
             : (es ? '${item.medicineName}: ${item.detail} día(s) para la fecha registrada.'
                   : '${item.medicineName}: ${item.detail} day(s) until recorded expiration.');
         final when = tz.TZDateTime(tz.local, item.when.year, item.when.month,
           item.when.day, item.when.hour, item.when.minute);
+        final schedule = schedulesById[item.scheduleId];
+        final med = schedule == null ? null : medicinesById[schedule.medicineId];
+        final actionable = item.type == 'reminder' && schedule != null && med != null;
+        final details = actionable ? NotificationDetails(android: AndroidNotificationDetails(
+          'medikit_reminders_v1', 'Medication schedules',
+          channelDescription: 'User-created medication schedule alerts',
+          importance: Importance.high, priority: Priority.high,
+          icon: 'ic_stat_medikit', visibility: NotificationVisibility.private,
+          actions: [AndroidNotificationAction(markTakenAction, es ? 'Ya lo tomé' : 'Taken',
+            showsUserInterface: false, cancelNotification: true)],
+        )) : item.type == 'reminder' ? _reminderDetails : _expiryDetails;
         await _plugin.zonedSchedule(
-          medikitNotificationId(item.key), title, body, when,
-          item.type == 'reminder' ? _reminderDetails : _expiryDetails,
+          medikitNotificationId(item.key), title, body, when, details,
           androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          matchDateTimeComponents: item.repeatsWeekly
-              ? DateTimeComponents.dayOfWeekAndTime : null,
-          payload: item.key,
+          matchDateTimeComponents: item.repeatsWeekly ? DateTimeComponents.dayOfWeekAndTime : null,
+          payload: actionable ? reminderPayload(schedule, med, item.when, item.repeatsWeekly) : item.key,
         );
         pendingCount++;
       }
@@ -240,11 +260,13 @@ class MediKitNotifications extends ChangeNotifier {
         for (final medicine in store.medicines.where((m) => m.lowStock)) {
           if (_stockSent.contains(medicine.id)) continue;
           final es = appLanguage.value == 'es';
+          final owner = store.profileFor(medicine.profileId);
+          final person = owner.name.isEmpty ? (es ? 'Mi perfil' : 'My profile') : owner.name;
           await _plugin.show(
             medikitNotificationId('stock:${medicine.id}'),
-            es ? 'Existencias bajas' : 'Low stock',
-            es ? '${medicine.name}: ${medicine.quantity} unidades restantes (mínimo ${medicine.minimumStock}).'
-               : '${medicine.name}: ${medicine.quantity} remaining (minimum ${medicine.minimumStock}).',
+            es ? 'Existencias bajas · ${store.profileFor(medicine.profileId).name.isEmpty ? 'Mi perfil' : store.profileFor(medicine.profileId).name}' : 'Low stock · ${store.profileFor(medicine.profileId).name.isEmpty ? 'My profile' : store.profileFor(medicine.profileId).name}',
+            es ? '$person · ${medicine.name}: ${medicine.quantity} unidades restantes (mínimo ${medicine.minimumStock}).'
+               : '$person · ${medicine.name}: ${medicine.quantity} remaining (minimum ${medicine.minimumStock}).',
             _stockDetails, payload: 'stock:${medicine.id}',
           );
           _stockSent.add(medicine.id);

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class CatalogMatch {
@@ -28,9 +29,10 @@ class _IndexedAlias {
 }
 
 class CatalogService {
-  final List<List<dynamic>> _rows = [];
-  final Map<String, _IndexedAlias> _exact = {};
-  final Map<String, List<_IndexedAlias>> _firstPrefix = {};
+  List<List<dynamic>> _rows = [];
+  Map<String, _IndexedAlias> _exact = {};
+  Map<String, List<_IndexedAlias>> _firstPrefix = {};
+  Future<void>? _loading;
   bool loaded = false;
   String? error;
   int get length => _rows.length;
@@ -38,18 +40,33 @@ class CatalogService {
   CatalogService();
 
   /// Facilita probar el reconocimiento sin cargar 100.000 registros en tests.
-  CatalogService.forTesting(List<List<dynamic>> rows) {
+  CatalogService.forTesting(List<List<dynamic>> rows) : this._fromRows(rows);
+
+  CatalogService._fromRows(List<List<dynamic>> rows) {
     _index(rows);
     loaded = true;
   }
 
-  Future<void> load() async {
-    if (loaded) return;
+  Future<void> load() {
+    if (loaded) return Future<void>.value();
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
+
+  static CatalogService _decodeIndex(Uint8List bytes) {
+    final decoded = jsonDecode(utf8.decode(gzip.decode(bytes))) as List;
+    return CatalogService._fromRows(decoded.cast<List<dynamic>>());
+  }
+
+  Future<void> _load() async {
     try {
       final bytes = await rootBundle.load('assets/catalog/catalog_index.json.gz');
-      final raw = utf8.decode(gzip.decode(bytes.buffer.asUint8List()));
-      final decoded = jsonDecode(raw) as List<dynamic>;
-      _index(decoded.map((e) => List<dynamic>.from(e as List)).toList());
+      final index = await compute(
+        _decodeIndex,
+        bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+      );
+      _rows = index._rows;
+      _exact = index._exact;
+      _firstPrefix = index._firstPrefix;
       loaded = true;
       error = null;
     } catch (e) {
